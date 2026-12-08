@@ -30,6 +30,12 @@ scp scripts/90-webos-sonos-osd root@<TV_IP>:/var/lib/webosbrew/init.d/90-webos-s
 ssh root@<TV_IP> 'chmod +x /var/lib/webosbrew/init.d/90-webos-sonos-osd && /var/lib/webosbrew/init.d/90-webos-sonos-osd'
 ```
 
+## Compatibility & Testing
+
+- **Tested hardware**: Tested only on **Sonos Beam (Gen 2)** over eARC on LG webOS.
+- **Other Sonos soundbars**: Uses Sonos's standard UPnP `ZonePlayer:1` / `RenderingControl:1` (`GetVolume`, `SetVolume`, `SetMute`, and GENA eventing on port `1400`) and matches `Beam`, `Arc` (including `Arc Ultra`), `Ray`, `Playbar`, and `Playbase` in `device_description.xml`. Because all Sonos home theater soundbars use the same UPnP `RenderingControl` protocol, it should work with other Sonos soundbars as well, though they have not been directly tested yet.
+- **Non-Sonos eARC devices**: Automatically falls back to HDMI-CEC pass-through + `/var/log/cecmessages` / `getArcVolume`.
+
 ## Disclaimer
 
 This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by Sonos, Inc., LG Electronics, Inc., or the webOSbrew project. All trademarks belong to their respective owners.
