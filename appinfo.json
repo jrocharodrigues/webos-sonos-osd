@@ -1,0 +1,21 @@
+{
+    "id": "com.impecabel.sonososd",
+    "version": "1.0.0",
+    "vendor": "impecabel",
+    "type": "native",
+    "main": "webos-sonos-osd",
+    "title": "Sonos OSD",
+    "icon": "icon.png",
+    "largeIcon": "largeIcon.png",
+    "appDescription": "Native Wayland Sonos volume OSD (with eARC fallback) for webOS.",
+    "transparent": true,
+    "noSplashOnLaunch": true,
+    "enableBackgroundRun": true,
+    "handlesRelaunch": true,
+    "defaultWindowType": "overlay",
+    "nativeLifeCycleInterfaceVersion": 2,
+    "requiredPermissions": [
+        "application.operation",
+        "audio.operation"
+    ]
+}

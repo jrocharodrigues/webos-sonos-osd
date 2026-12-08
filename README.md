@@ -1,0 +1,19 @@
+# webos-sonos-osd
+
+Native C++11 Wayland + Luna Service 2 Sonos volume OSD (with eARC fallback) for rooted LG webOS TVs (`com.impecabel.sonososd`).
+
+## Features
+- **Direct Sonos UPnP/GENA control (1-by-1 steps, 0 ms OSD feedback)**: Auto-discovers Sonos soundbars over SSDP (`ZonePlayer:1`), subscribes to `RenderingControl/Event` GENA push notifications, and uses an `EVIOCGRAB` + `/dev/uinput` pass-through proxy so volume taps step **1-by-1** (`0..100`) and holds repeat smoothly at 65 ms.
+- **Automatic fallbacks**:
+  - **TV Speaker / Bluetooth / Optical**: Passes all volume/mute keys through unchanged and stays hidden.
+  - **Non-Sonos eARC or Sonos offline/unreachable**: Automatically drops back to HDMI-CEC pass-through + `/var/log/cecmessages` (`RX507A`) + `com.webos.service.eim/getArcVolume` after 2 consecutive UPnP failures, and retries SSDP in the background.
+- **Translucent native-style OSD**: 60 Hz Wayland SHM renderer with tabular centered digits, unmapped when hidden, and three built-in styles (`--style f` circular progress ring [default], `--style a` vertical slider, `--style c` `+/-` pill). Mute delegates to webOS's native mute UI.
+
+## Build & Install (rooted webOS TV)
+Requires the webOS ARM Buildroot SDK (`WEBOS_SDK` or `../webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot`).
+
+```sh
+sh install.sh <TV_IP>
+scp scripts/90-webos-sonos-osd root@<TV_IP>:/var/lib/webosbrew/init.d/90-webos-sonos-osd
+ssh root@<TV_IP> 'chmod +x /var/lib/webosbrew/init.d/90-webos-sonos-osd && /var/lib/webosbrew/init.d/90-webos-sonos-osd'
+```
