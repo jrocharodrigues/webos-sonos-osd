@@ -5,7 +5,7 @@ Native C++11 Wayland + Luna Service 2 Sonos volume OSD (with eARC fallback) for 
 ![Preview](assets/preview.png)
 
 ## Features
-- **Direct Sonos UPnP/GENA control (1-by-1 steps, 0 ms OSD feedback)**: Auto-discovers Sonos soundbars over SSDP (`ZonePlayer:1`), subscribes to `RenderingControl/Event` GENA push notifications, and uses an `EVIOCGRAB` + `/dev/uinput` pass-through proxy so volume taps step **1-by-1** (`0..100`) and holds repeat smoothly at 65 ms.
+- **Sonos UPnP/GENA volume tracking (0 ms wake, zero jumps)**: Auto-discovers Sonos soundbars over SSDP (`ZonePlayer:1`), subscribes to `RenderingControl/Event` GENA push notifications, and opens `/dev/input/event*` read-only to wake the overlay in 0 ms and trigger 35 ms `GetVolume` polling while volume keys are pressed. All remote keys pass straight through to webOS untouched.
 - **Automatic fallbacks**:
   - **TV Speaker / Bluetooth / Optical**: Passes all volume/mute keys through unchanged and stays hidden.
   - **Non-Sonos eARC or Sonos offline/unreachable**: Automatically drops back to HDMI-CEC pass-through + `/var/log/cecmessages` (`RX507A`) + `com.webos.service.eim/getArcVolume` after 2 consecutive UPnP failures, and retries SSDP in the background.

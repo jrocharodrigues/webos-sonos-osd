@@ -26,7 +26,6 @@
 #include <wayland-client.h>
 #include "webos-shell-client-protocol.h"
 #include "sonos_upnp.h"
-#include "evdev_proxy.h"
 
 #define APPID "com.impecabel.sonososd"
 #define LOGF  "/tmp/webos-sonos-osd.log"
@@ -84,7 +83,6 @@ static bool g_direct_sonos = false;
 static long long g_last_direct_cmd_ms = 0;
 static long long g_last_direct_rep_ms = 0;
 static SonosClient g_sonos;
-static std::vector<EvdevProxy *> g_proxies;
 static bool g_sonos_logged = false;
 static GMainLoop *g_loop = NULL;
 static int g_target_vol = 0;
@@ -827,69 +825,32 @@ static void init_fonts() {
 #define BIT_TEST(arr, bit) (((arr)[(bit) / 8] >> ((bit) % 8)) & 1)
 
 static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
-    (void)src; (void)cond;
-    EvdevProxy *proxy = (EvdevProxy *)data;
+    (void)cond; (void)data;
+    int fd = g_io_channel_unix_get_fd(src);
     struct input_event ev[32];
     ssize_t n;
-    while ((n = read(proxy->in_fd, ev, sizeof(ev))) > 0) {
+    while ((n = read(fd, ev, sizeof(ev))) > 0) {
         int count = (int)(n / sizeof(struct input_event));
         for (int i = 0; i < count; i++) {
-            bool is_vol_key = (ev[i].type == EV_KEY) &&
-                (ev[i].code == KEY_VOLUMEUP || ev[i].code == KEY_VOLUMEDOWN || ev[i].code == KEY_MUTE);
-            bool intercept = is_vol_key && g_is_arc_output && g_sonos.active.load() && proxy->grabbed;
-
-            if (!intercept) {
-                proxy->forward_event(ev[i]);
-            }
-            if (!is_vol_key || !g_is_arc_output) continue;
+            if (ev[i].type != EV_KEY || !g_is_arc_output) continue;
+            bool is_vol = (ev[i].code == KEY_VOLUMEUP || ev[i].code == KEY_VOLUMEDOWN);
+            if (!is_vol && ev[i].code != KEY_MUTE) continue;
 
             long long t = now_ms();
             if (ev[i].value == 0) {
-                if (ev[i].code == KEY_VOLUMEUP || ev[i].code == KEY_VOLUMEDOWN) {
-                    if (intercept) {
-                        g_last_direct_cmd_ms = t;
-                    } else if (!g_sonos.active.load()) {
-                        schedule_req_status(150);
-                    }
-                }
+                if (is_vol && !g_sonos.active.load()) schedule_req_status(150);
                 continue;
             }
             if (ev[i].value != 1 && ev[i].value != 2) continue;
 
-            if (ev[i].code == KEY_VOLUMEUP || ev[i].code == KEY_VOLUMEDOWN) {
+            if (is_vol) {
                 int dir = (ev[i].code == KEY_VOLUMEUP) ? 1 : -1;
                 g_last_input_ms = t;
                 g_last_input_dir = dir;
                 g_ignore_arc_until_ms = t + 550;
-                if (intercept) {
-                    if (g_arc_vol < 0) g_arc_vol = 0;
-                    bool step_ok = false;
-                    if (ev[i].value == 1) {
-                        if (ev[i].code != g_last_ev1_code || (t - g_last_ev1_ms >= 80)) {
-                            g_last_ev1_code = ev[i].code;
-                            g_last_ev1_ms = t;
-                            step_ok = true;
-                        }
-                    } else if (t - g_last_direct_rep_ms >= 65) {
-                        step_ok = true;
-                    }
-                    if (step_ok) {
-                        g_last_direct_rep_ms = t;
-                        g_last_direct_cmd_ms = t;
-                        if (g_muted) {
-                            g_muted = false;
-                            g_sonos.enqueue_mute(false);
-                        }
-                        int next_vol = std::max(0, std::min(100, g_arc_vol + dir));
-                        if (next_vol != g_arc_vol) {
-                            g_arc_vol = next_vol;
-                            g_sonos.enqueue_volume(g_arc_vol);
-                        }
-                    }
-                    show_overlay(g_arc_vol, g_muted);
-                } else if (g_sonos.active.load()) {
+                if (g_sonos.active.load()) {
                     g_sonos.trigger_fast_poll(1200);
-                    show_overlay(g_arc_vol >= 0 ? g_arc_vol : 0, g_muted);
+                    if (!g_muted) show_overlay(g_arc_vol >= 0 ? g_arc_vol : 0, false);
                 } else {
                     if (g_arc_vol < 0) g_arc_vol = (g_master_vol >= 0) ? g_master_vol : 0;
                     if (ev[i].value == 1 && (ev[i].code != g_last_ev1_code || (t - g_last_ev1_ms >= 80))) {
@@ -898,7 +859,7 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
                         g_arc_vol = std::max(0, std::min(100, g_arc_vol + dir * g_arc_step));
                         g_pending_opt_steps++;
                     }
-                    show_overlay(g_arc_vol, g_muted);
+                    if (!g_muted) show_overlay(g_arc_vol, false);
                     wake_arc_settle();
                 }
             } else if (ev[i].code == KEY_MUTE && ev[i].value == 1) {
@@ -907,24 +868,19 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
                     g_last_ev1_ms = t;
                     g_last_input_ms = t;
                     g_ignore_arc_until_ms = t + 550;
-                    if (intercept) {
-                        g_muted = !g_muted;
-                        g_last_direct_cmd_ms = t;
-                        g_sonos.enqueue_mute(g_muted);
-                    } else if (g_sonos.active.load()) {
+                    if (g_sonos.active.load()) {
                         g_sonos.trigger_fast_poll(1200);
                     } else {
                         g_muted = !g_muted;
                         wake_arc_settle();
                     }
-                    /* Let TV's native mute UI handle mute; hide ours if visible */
                     if (g_showing) hide_overlay();
                 }
             }
         }
     }
     if (n < 0 && errno != EAGAIN && errno != EINTR) {
-        logmsg("earc: evdev_io_cb exit fd=%d errno=%d cond=%d\n", proxy->in_fd, errno, (int)cond);
+        logmsg("earc: evdev_io_cb exit fd=%d errno=%d cond=%d\n", fd, errno, (int)cond);
         return FALSE;
     }
     return TRUE;
@@ -1007,37 +963,38 @@ static void init_cmd_fifo() {
 }
 
 static void init_evdev() {
-    std::vector<std::string> paths;
+    int opened = 0;
     for (int i = 0; i < 32; i++) {
         char path[64];
         snprintf(path, sizeof(path), "/dev/input/event%d", i);
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
-        char name[80] = "";
-        ioctl(fd, EVIOCGNAME(sizeof(name)), name);
-        close(fd);
-        if (strncmp(name, "earc-", 5) == 0) continue;
-        paths.push_back(path);
-    }
-    int opened = 0, grabbed = 0;
-    for (size_t i = 0; i < paths.size(); i++) {
-        EvdevProxy *p = new EvdevProxy();
-        if (!p->open_and_grab(paths[i].c_str())) {
-            delete p;
+
+        uint8_t evbits[(EV_MAX + 7) / 8] = {0};
+        uint8_t keybits[(KEY_MAX + 7) / 8] = {0};
+        if (ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), evbits) < 0 ||
+            !BIT_TEST(evbits, EV_KEY) ||
+            ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0) {
+            close(fd);
             continue;
         }
-        g_proxies.push_back(p);
-        GIOChannel *ch = g_io_channel_unix_new(p->in_fd);
+        if (!BIT_TEST(keybits, KEY_VOLUMEUP) &&
+            !BIT_TEST(keybits, KEY_VOLUMEDOWN) &&
+            !BIT_TEST(keybits, KEY_MUTE)) {
+            close(fd);
+            continue;
+        }
+
+        GIOChannel *ch = g_io_channel_unix_new(fd);
         g_io_channel_set_encoding(ch, NULL, NULL);
-        g_io_channel_set_close_on_unref(ch, FALSE);
-        g_io_add_watch(ch, (GIOCondition)(G_IO_IN | G_IO_ERR | G_IO_HUP), evdev_io_cb, p);
+        g_io_channel_set_close_on_unref(ch, TRUE);
+        g_io_add_watch(ch, (GIOCondition)(G_IO_IN | G_IO_ERR | G_IO_HUP), evdev_io_cb, NULL);
         g_io_channel_unref(ch);
         opened++;
-        if (p->grabbed) grabbed++;
     }
     g_has_evdev = (opened > 0);
-    g_direct_sonos = (grabbed > 0);
-    logmsg("earc: evdev opened=%d grabbed=%d\n", opened, grabbed);
+    g_direct_sonos = false;
+    logmsg("earc: evdev opened=%d (readonly)\n", opened);
 }
 
 static int g_cec_fd = -1;
