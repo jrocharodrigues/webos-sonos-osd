@@ -16,6 +16,7 @@
     "nativeLifeCycleInterfaceVersion": 2,
     "requiredPermissions": [
         "application.operation",
-        "audio.operation"
+        "audio.operation",
+        "org.webosbrew.hbchannel.service.group"
     ]
 }

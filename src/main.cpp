@@ -1215,6 +1215,55 @@ static gboolean wl_src_dispatch(GSource *src, GSourceFunc cb, gpointer data) {
 
 static GSourceFuncs wl_src_funcs = { wl_src_prepare, wl_src_check, wl_src_dispatch, NULL, NULL, NULL };
 
+static bool hb_exec_done = false;
+static bool hb_exec_ok = false;
+
+static bool hb_exec_cb(LSHandle *h, LSMessage *msg, void *ctx) {
+    (void)h;
+    GMainLoop *ml = (GMainLoop *)ctx;
+    const char *p = LSMessageGetPayload(msg);
+    logmsg("earc: hb_exec_cb=%s\n", p ? p : "(null)");
+    if (p && strstr(p, "\"returnValue\":true")) hb_exec_ok = true;
+    hb_exec_done = true;
+    if (ml) g_main_loop_quit(ml);
+    return true;
+}
+
+static bool try_elevate_and_autostart(const std::string &nid) {
+    LSError err;
+    LSErrorInit(&err);
+    LSHandle *tmp_ls = NULL;
+    if (!LSRegister(nid.c_str(), &tmp_ls, &err)) {
+        LSErrorFree(&err);
+        return false;
+    }
+    GMainLoop *ml = g_main_loop_new(NULL, FALSE);
+    LSGmainAttach(tmp_ls, ml, &err);
+    const char *cmd =
+        "{\"command\":\"mkdir -p /var/lib/webosbrew/init.d && "
+        "cp /media/developer/apps/usr/palm/applications/com.impecabel.sonososd/90-webos-sonos-osd "
+        "/var/lib/webosbrew/init.d/90-webos-sonos-osd && "
+        "chmod 0755 /var/lib/webosbrew/init.d/90-webos-sonos-osd && "
+        "/var/lib/webosbrew/init.d/90-webos-sonos-osd\"}";
+    hb_exec_done = false;
+    hb_exec_ok = false;
+    if (LSCallOneReply(tmp_ls, "luna://org.webosbrew.hbchannel.service/exec",
+                       cmd, hb_exec_cb, ml, NULL, &err)) {
+        guint tid = g_timeout_add(3000, [](gpointer d) -> gboolean {
+            g_main_loop_quit((GMainLoop *)d);
+            return FALSE;
+        }, ml);
+        g_main_loop_run(ml);
+        if (!hb_exec_done) g_source_remove(tid);
+    } else {
+        logmsg("earc: hb_exec call err=%s\n", err.message);
+        LSErrorFree(&err);
+    }
+    g_main_loop_unref(ml);
+    LSUnregister(tmp_ls, &err);
+    return hb_exec_ok;
+}
+
 int main(int argc, char **argv) {
     std::string nid = APPID;
     bool daemon_mode = (geteuid() == 0);
@@ -1239,6 +1288,10 @@ int main(int argc, char **argv) {
         }
     }
     logmsg("earc: start nid=%s daemon=%d\n", nid.c_str(), daemon_mode ? 1 : 0);
+    if (!daemon_mode && try_elevate_and_autostart(nid)) {
+        logmsg("earc: elevated via hbchannel, exiting jailed launcher\n");
+        return 0;
+    }
     if (!getenv("XDG_RUNTIME_DIR")) setenv("XDG_RUNTIME_DIR", "/tmp/xdg", 1);
     if (!getenv("WAYLAND_DISPLAY")) setenv("WAYLAND_DISPLAY", "wayland-0", 1);
 

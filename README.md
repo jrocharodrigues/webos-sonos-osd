@@ -19,12 +19,7 @@ Native C++11 Wayland + Luna Service 2 Sonos volume OSD (with eARC fallback) for 
    https://raw.githubusercontent.com/jrocharodrigues/webos-sonos-osd/main/apps.json
    ```
 3. Go back to the **Apps** list, select **Sonos OSD**, and install it.
-4. *(For boot autostart)* Copy the init script to the TV over SSH:
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/jrocharodrigues/webos-sonos-osd/main/scripts/90-webos-sonos-osd -o /var/lib/webosbrew/init.d/90-webos-sonos-osd
-   chmod +x /var/lib/webosbrew/init.d/90-webos-sonos-osd
-   /var/lib/webosbrew/init.d/90-webos-sonos-osd
-   ```
+4. Launch **Sonos OSD** once — it automatically installs `/var/lib/webosbrew/init.d/90-webos-sonos-osd` via Homebrew Channel and starts the background daemon (no SSH needed).
 
 ## Build & Install from Source (rooted webOS TV)
 Requires the webOS ARM Buildroot SDK (`WEBOS_SDK` or `../webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot`).
@@ -34,3 +29,7 @@ sh install.sh <TV_IP>
 scp scripts/90-webos-sonos-osd root@<TV_IP>:/var/lib/webosbrew/init.d/90-webos-sonos-osd
 ssh root@<TV_IP> 'chmod +x /var/lib/webosbrew/init.d/90-webos-sonos-osd && /var/lib/webosbrew/init.d/90-webos-sonos-osd'
 ```
+
+## Disclaimer
+
+This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by Sonos, Inc., LG Electronics, Inc., or the webOSbrew project. All trademarks belong to their respective owners.

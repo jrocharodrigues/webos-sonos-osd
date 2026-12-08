@@ -25,6 +25,7 @@ cp "$ROOT/build/webos-sonos-osd" "$WORK/usr/palm/applications/$APPID/webos-sonos
 cp "$ROOT/appinfo.json" "$WORK/usr/palm/applications/$APPID/appinfo.json"
 cp "$ROOT/icon.png" "$WORK/usr/palm/applications/$APPID/icon.png"
 cp "$ROOT/largeIcon.png" "$WORK/usr/palm/applications/$APPID/largeIcon.png"
+cp "$ROOT/scripts/90-webos-sonos-osd" "$WORK/usr/palm/applications/$APPID/90-webos-sonos-osd"
 find "$WORK" -name '._*' -delete
 export COPYFILE_DISABLE=1
 
