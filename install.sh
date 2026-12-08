@@ -91,6 +91,25 @@ open(ipk, "wb").write(out)
 print("ipk built:", os.path.basename(ipk), os.path.getsize(ipk))
 PYEOF
 
+SHA256="$(shasum -a 256 "$IPK" | awk '{print $1}')"
+cat > "$ROOT/${APPID}.manifest.json" <<EOF
+{
+  "id": "$APPID",
+  "version": "$VERSION",
+  "type": "native",
+  "title": "Sonos OSD",
+  "appDescription": "Native Wayland Sonos volume OSD (with eARC fallback) for webOS.",
+  "iconUri": "https://raw.githubusercontent.com/jrocharodrigues/webos-sonos-osd/main/largeIcon.png",
+  "sourceUrl": "https://github.com/jrocharodrigues/webos-sonos-osd",
+  "ipkUrl": "com.impecabel.sonososd_${VERSION}_arm.ipk",
+  "ipkHash": {
+    "sha256": "$SHA256"
+  },
+  "rootRequired": true
+}
+EOF
+echo "manifest built: ${APPID}.manifest.json (sha256=$SHA256)"
+
 REMOTE_IPK="/media/developer/apps/sonososd_${STAMP}.ipk"
 ssh "root@$TV" "killall -9 webos-sonos-osd 2>/dev/null || true; mkdir -p /media/developer/apps; rm -f /media/developer/apps/sonososd*.ipk"
 scp "$IPK" "root@$TV:$REMOTE_IPK"
@@ -108,4 +127,9 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   sleep 1
 done
 ssh "root@$TV" "ls /media/developer/apps/usr/palm/applications/$APPID/webos-sonos-osd >/dev/null 2>&1" || { echo "files: MISSING"; exit 1; }
+if [ -f "$ROOT/scripts/90-webos-sonos-osd" ] && ssh "root@$TV" "[ -d /var/lib/webosbrew/init.d ]" 2>/dev/null; then
+  scp -q "$ROOT/scripts/90-webos-sonos-osd" "root@$TV:/var/lib/webosbrew/init.d/90-webos-sonos-osd"
+  ssh "root@$TV" "chmod 0755 /var/lib/webosbrew/init.d/90-webos-sonos-osd"
+  echo "autostart: ok"
+fi
 echo "installed: ok"

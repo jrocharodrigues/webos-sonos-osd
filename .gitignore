@@ -1,4 +1,5 @@
 build/
 .build/
 *.ipk
+*.manifest.json
 .DS_Store

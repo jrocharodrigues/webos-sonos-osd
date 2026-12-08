@@ -2,6 +2,8 @@
 
 Native C++11 Wayland + Luna Service 2 Sonos volume OSD (with eARC fallback) for rooted LG webOS TVs (`com.impecabel.sonososd`).
 
+![Preview](assets/preview.png)
+
 ## Features
 - **Direct Sonos UPnP/GENA control (1-by-1 steps, 0 ms OSD feedback)**: Auto-discovers Sonos soundbars over SSDP (`ZonePlayer:1`), subscribes to `RenderingControl/Event` GENA push notifications, and uses an `EVIOCGRAB` + `/dev/uinput` pass-through proxy so volume taps step **1-by-1** (`0..100`) and holds repeat smoothly at 65 ms.
 - **Automatic fallbacks**:
