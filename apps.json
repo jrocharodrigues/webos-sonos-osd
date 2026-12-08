@@ -1,0 +1,32 @@
+{
+  "paging": {
+    "page": 1,
+    "count": 1,
+    "maxPage": 1,
+    "itemsTotal": 1,
+    "prevUrl": null,
+    "nextUrl": null
+  },
+  "packages": [
+    {
+      "id": "com.impecabel.sonososd",
+      "title": "Sonos OSD",
+      "iconUri": "https://raw.githubusercontent.com/jrocharodrigues/webos-sonos-osd/main/largeIcon.png",
+      "manifestUrl": "https://github.com/jrocharodrigues/webos-sonos-osd/releases/latest/download/com.impecabel.sonososd.manifest.json",
+      "manifest": {
+        "id": "com.impecabel.sonososd",
+        "version": "1.0.0",
+        "type": "native",
+        "title": "Sonos OSD",
+        "appDescription": "Native Wayland Sonos volume OSD (with eARC fallback) for webOS.",
+        "iconUri": "https://raw.githubusercontent.com/jrocharodrigues/webos-sonos-osd/main/largeIcon.png",
+        "sourceUrl": "https://github.com/jrocharodrigues/webos-sonos-osd",
+        "ipkUrl": "com.impecabel.sonososd_1.0.0_arm.ipk",
+        "ipkHash": {
+          "sha256": "5272b143b8e75504b9bde4845945b5341d27700c3c7dad74af86b118ac0dc974"
+        },
+        "rootRequired": true
+      }
+    }
+  ]
+}
