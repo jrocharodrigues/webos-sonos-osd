@@ -30,6 +30,20 @@ scp scripts/90-webos-sonos-osd root@<TV_IP>:/var/lib/webosbrew/init.d/90-webos-s
 ssh root@<TV_IP> 'chmod +x /var/lib/webosbrew/init.d/90-webos-sonos-osd && /var/lib/webosbrew/init.d/90-webos-sonos-osd'
 ```
 
+## Optional: Hide LG's Native Volume Overlay & Enable 1-Point Steps (`inputhook`)
+
+On webOS 11+ (Flutter SystemUI), LG's built-in volume bar (`+/-`) cannot be disabled via settings, and Sonos steps by 2 per click over HDMI-CEC. If you have **LG Input Hook** (`org.webosbrew.inputhook`) installed, remap Volume Up (`115`), Volume Down (`114`), and Mute (`113`) to unused keycodes `1197`, `1198`, and `1199` in `/home/root/.config/lginputhook/keybinds.json`:
+
+```json
+{
+  "115": { "action": "replace", "keycode": 1197 },
+  "114": { "action": "replace", "keycode": 1198 },
+  "113": { "action": "replace", "keycode": 1199 }
+}
+```
+
+`webos-sonos-osd` listens for `1197`/`1198`/`1199` directly on evdev (including hold-to-repeat), controls Sonos in **1-point** steps via UPnP, hides LG's native volume bar completely, and falls back to `com.webos.service.audio` whenever Sonos eARC is not active.
+
 ## Compatibility & Testing
 
 - **Tested hardware**: Tested only on **Sonos Beam (Gen 2)** over eARC on LG webOS.

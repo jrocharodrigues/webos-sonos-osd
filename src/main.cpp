@@ -29,6 +29,9 @@
 
 #define APPID "com.impecabel.sonososd"
 #define LOGF  "/tmp/webos-sonos-osd.log"
+#define KEY_REMAP_VOLUP   1197
+#define KEY_REMAP_VOLDOWN 1198
+#define KEY_REMAP_MUTE    1199
 #define W     1920
 #define H     1080
 
@@ -520,7 +523,7 @@ static gboolean on_sonos_main(gpointer data) {
     }
     bool changed = false;
     long long t = now_ms();
-    bool direct_busy = g_direct_sonos && (t - g_last_direct_cmd_ms < 220);
+    bool direct_busy = (t - g_last_direct_cmd_ms < 250);
     if (!direct_busy) {
         if (u->mute == 0 || u->mute == 1) {
             bool m = (u->mute == 1);
@@ -824,6 +827,8 @@ static void init_fonts() {
 /* --- Direct evdev input + /var/log/cecmessages + Wayland GSource --- */
 #define BIT_TEST(arr, bit) (((arr)[(bit) / 8] >> ((bit) % 8)) & 1)
 
+static void handle_direct_cmd(char cmd);
+
 static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
     (void)cond; (void)data;
     int fd = g_io_channel_unix_get_fd(src);
@@ -832,7 +837,16 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
     while ((n = read(fd, ev, sizeof(ev))) > 0) {
         int count = (int)(n / sizeof(struct input_event));
         for (int i = 0; i < count; i++) {
-            if (ev[i].type != EV_KEY || !g_is_arc_output) continue;
+            if (ev[i].type != EV_KEY) continue;
+            if (ev[i].code == KEY_REMAP_VOLUP || ev[i].code == KEY_REMAP_VOLDOWN || ev[i].code == KEY_REMAP_MUTE) {
+                if (ev[i].code == KEY_REMAP_MUTE) {
+                    if (ev[i].value == 1) handle_direct_cmd('m');
+                } else if (ev[i].value == 1 || ev[i].value == 2) {
+                    handle_direct_cmd(ev[i].code == KEY_REMAP_VOLUP ? '+' : '-');
+                }
+                continue;
+            }
+            if (!g_is_arc_output) continue;
             bool is_vol = (ev[i].code == KEY_VOLUMEUP || ev[i].code == KEY_VOLUMEDOWN);
             if (!is_vol && ev[i].code != KEY_MUTE) continue;
 
@@ -888,7 +902,7 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
 
 static void handle_direct_cmd(char cmd) {
     long long t = now_ms();
-    if (!g_is_arc_output) {
+    if (!g_is_arc_output || !g_sonos.active.load()) {
         if (ls) {
             LSError err; LSErrorInit(&err);
             if (cmd == '+' || cmd == '-') {
@@ -910,22 +924,26 @@ static void handle_direct_cmd(char cmd) {
         g_last_input_ms = t;
         g_last_input_dir = dir;
         g_last_direct_cmd_ms = t;
-        if (g_sonos.active.load()) {
-            if (g_arc_vol < 0) g_arc_vol = 0;
-            int next_vol = std::max(0, std::min(100, g_arc_vol + dir));
-            if (next_vol != g_arc_vol) {
-                g_arc_vol = next_vol;
-                g_sonos.enqueue_volume(g_arc_vol);
-            }
-            show_overlay(g_arc_vol, g_muted);
+        if (g_muted) {
+            g_muted = false;
+            g_sonos.enqueue_mute(false);
         }
+        if (g_arc_vol < 0) g_arc_vol = 0;
+        int next_vol = std::max(0, std::min(100, g_arc_vol + dir));
+        if (next_vol != g_arc_vol) {
+            g_arc_vol = next_vol;
+            g_sonos.enqueue_volume(g_arc_vol);
+        }
+        show_overlay(g_arc_vol, false);
     } else if (cmd == 'm') {
         g_last_input_ms = t;
         g_last_direct_cmd_ms = t;
-        if (g_sonos.active.load()) {
-            g_muted = !g_muted;
-            g_sonos.enqueue_mute(g_muted);
+        g_muted = !g_muted;
+        g_sonos.enqueue_mute(g_muted);
+        if (g_muted) {
             if (g_showing) hide_overlay();
+        } else {
+            show_overlay(g_arc_vol >= 0 ? g_arc_vol : 0, false);
         }
     }
 }
