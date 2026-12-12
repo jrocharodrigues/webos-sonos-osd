@@ -460,13 +460,13 @@ static void render_pill(double bar_vol, int num_vol, bool muted, double alpha) {
         Color num_col = muted ? scale_alpha({246, 248, 252, 140}, alpha) : fg;
         double cell_w = measure_tabular_cell(g_face_num, 42);
         double nw = strlen(num_buf) * cell_w;
-        draw_text_tabular(px, g_face_num, 42, num_buf, cx - nw * 0.5, cy + 12.0, num_col, cell_w);
+        draw_text_tabular(px, g_face_num, 42, num_buf, cx - nw * 0.5, cy + 8.0, num_col, cell_w);
 
         Color icon_col = muted
             ? scale_alpha({255, 110, 110, 235}, alpha)
-            : scale_alpha({232, 236, 244, 215}, alpha);
+            : scale_alpha({238, 242, 248, 235}, alpha);
         int waves = (shown_num > 66) ? 3 : (shown_num > 33 ? 2 : (shown_num > 0 ? 1 : 0));
-        draw_speaker_icon(px, cx - 0.5, cy + 52.0, 1.22, icon_col, waves, muted);
+        draw_speaker_icon(px, cx - 2.0, cy + 48.0, 1.80, icon_col, waves, muted);
     } else {
         /* A: Native LG vertical slider translucent pill */
         double pw = 82.0, ph = 248.0;
