@@ -385,10 +385,13 @@ static void draw_speaker_icon(uint32_t *pixels, double cx, double cy, double s,
         draw_line_aa(pixels, cx + 3.6 * s, cy + 2.6 * s, cx + 8.4 * s, cy - 2.6 * s, 0.85 * s, col);
     } else {
         if (waves >= 1) {
-            draw_ring_arc(pixels, cx + 0.5 * s, cy, 4.2 * s, 0.82 * s, 318.0, 402.0, col);
+            draw_ring_arc(pixels, cx + 0.5 * s, cy, 3.8 * s, 0.78 * s, 320.0, 400.0, col);
         }
         if (waves >= 2) {
-            draw_ring_arc(pixels, cx + 0.5 * s, cy, 7.2 * s, 0.82 * s, 315.0, 405.0, col);
+            draw_ring_arc(pixels, cx + 0.5 * s, cy, 6.4 * s, 0.78 * s, 316.0, 404.0, col);
+        }
+        if (waves >= 3) {
+            draw_ring_arc(pixels, cx + 0.5 * s, cy, 9.0 * s, 0.78 * s, 313.0, 407.0, col);
         }
     }
 }
@@ -462,8 +465,8 @@ static void render_pill(double bar_vol, int num_vol, bool muted, double alpha) {
         Color icon_col = muted
             ? scale_alpha({255, 110, 110, 235}, alpha)
             : scale_alpha({232, 236, 244, 215}, alpha);
-        int waves = (shown_num > 35) ? 2 : (shown_num > 0 ? 1 : 0);
-        draw_speaker_icon(px, cx + 1.0, cy + 52.0, 1.25, icon_col, waves, muted);
+        int waves = (shown_num > 66) ? 3 : (shown_num > 33 ? 2 : (shown_num > 0 ? 1 : 0));
+        draw_speaker_icon(px, cx - 0.5, cy + 52.0, 1.22, icon_col, waves, muted);
     } else {
         /* A: Native LG vertical slider translucent pill */
         double pw = 82.0, ph = 248.0;
