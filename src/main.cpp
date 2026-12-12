@@ -309,6 +309,90 @@ static void draw_ring_arc(uint32_t *pixels, double cx, double cy, double r_mid,
     }
 }
 
+static void draw_line_aa(uint32_t *pixels, double x1, double y1, double x2, double y2,
+                         double half_thick, Color col) {
+    if (col.a == 0) return;
+    int bx0 = std::max(0, (int)floor(std::min(x1, x2) - half_thick - 2));
+    int by0 = std::max(0, (int)floor(std::min(y1, y2) - half_thick - 2));
+    int bx1 = std::min(W - 1, (int)ceil(std::max(x1, x2) + half_thick + 2));
+    int by1 = std::min(H - 1, (int)ceil(std::max(y1, y2) + half_thick + 2));
+    double vx = x2 - x1, vy = y2 - y1;
+    double len2 = vx * vx + vy * vy;
+    if (len2 < 1e-6) return;
+    for (int py = by0; py <= by1; py++) {
+        uint32_t *row = pixels + py * W;
+        double qy = py + 0.5;
+        for (int px = bx0; px <= bx1; px++) {
+            double qx = px + 0.5;
+            double t = ((qx - x1) * vx + (qy - y1) * vy) / len2;
+            t = std::max(0.0, std::min(1.0, t));
+            double d = hypot(qx - (x1 + t * vx), qy - (y1 + t * vy)) - half_thick;
+            if (d < 0.7) {
+                float cov = d <= -0.7 ? 1.0f : (float)((0.7 - d) / 1.4);
+                uint8_t a = (uint8_t)(col.a * cov);
+                if (a > 0) blend_px(&row[px], col.r, col.g, col.b, a);
+            }
+        }
+    }
+}
+
+static void draw_speaker_icon(uint32_t *pixels, double cx, double cy, double s,
+                              Color col, int waves, bool muted) {
+    if (col.a == 0) return;
+    /* 6-vertex speaker body silhouette (left box + trapezoid cone) */
+    const double poly[6][2] = {
+        {cx - 7.5 * s, cy - 3.2 * s},
+        {cx - 3.8 * s, cy - 3.2 * s},
+        {cx + 0.8 * s, cy - 6.8 * s},
+        {cx + 0.8 * s, cy + 6.8 * s},
+        {cx - 3.8 * s, cy + 3.2 * s},
+        {cx - 7.5 * s, cy + 3.2 * s},
+    };
+    int bx0 = std::max(0, (int)floor(cx - 8.5 * s));
+    int by0 = std::max(0, (int)floor(cy - 7.5 * s));
+    int bx1 = std::min(W - 1, (int)ceil(cx + 2.0 * s));
+    int by1 = std::min(H - 1, (int)ceil(cy + 7.5 * s));
+
+    for (int py = by0; py <= by1; py++) {
+        uint32_t *row = pixels + py * W;
+        for (int px = bx0; px <= bx1; px++) {
+            int hits = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                double qy = py + (sy + 0.5) * 0.25;
+                for (int sx = 0; sx < 4; sx++) {
+                    double qx = px + (sx + 0.5) * 0.25;
+                    bool inside = false;
+                    for (int i = 0, j = 5; i < 6; j = i++) {
+                        double xi = poly[i][0], yi = poly[i][1];
+                        double xj = poly[j][0], yj = poly[j][1];
+                        if (((yi > qy) != (yj > qy)) &&
+                            (qx < (xj - xi) * (qy - yi) / (yj - yi) + xi)) {
+                            inside = !inside;
+                        }
+                    }
+                    if (inside) hits++;
+                }
+            }
+            if (hits > 0) {
+                uint8_t a = (uint8_t)((col.a * hits + 8) / 16);
+                if (a > 0) blend_px(&row[px], col.r, col.g, col.b, a);
+            }
+        }
+    }
+
+    if (muted) {
+        draw_line_aa(pixels, cx + 3.6 * s, cy - 2.6 * s, cx + 8.4 * s, cy + 2.6 * s, 0.85 * s, col);
+        draw_line_aa(pixels, cx + 3.6 * s, cy + 2.6 * s, cx + 8.4 * s, cy - 2.6 * s, 0.85 * s, col);
+    } else {
+        if (waves >= 1) {
+            draw_ring_arc(pixels, cx + 0.5 * s, cy, 4.2 * s, 0.82 * s, 318.0, 402.0, col);
+        }
+        if (waves >= 2) {
+            draw_ring_arc(pixels, cx + 0.5 * s, cy, 7.2 * s, 0.82 * s, 315.0, 405.0, col);
+        }
+    }
+}
+
 static void clear_dirty_rect(uint32_t *pixels) {
     int x0 = std::max(0, BOX_X - DIRTY_PAD);
     int y0 = std::max(0, BOX_Y - DIRTY_PAD);
@@ -359,20 +443,27 @@ static void render_pill(double bar_vol, int num_vol, bool muted, double alpha) {
         /* - icon at bottom */
         draw_round_rect(px, cx - 10, y + ph - 40 - 1.5, 20, 3.0, 1.5, sym, none, 0);
     } else if (g_ui_style == 'f') {
-        /* F: Translucent circular progress ring */
+        /* F: Translucent circular progress ring + speaker icon in bottom arc gap */
         double pw = 148.0, ph = 148.0;
         double x = W - 62.0 - pw, y = H - 62.0 - ph;
         double cx = x + pw * 0.5, cy = y + ph * 0.5;
         draw_round_rect(px, x, y, pw, ph, 74, bg, none, 0);
 
         draw_ring_arc(px, cx, cy, 58.0, 3.0, 135.0, 405.0, track);
-        if (shown_bar > 0.2) {
+        if (!muted && shown_bar > 0.2) {
             double end_deg = 135.0 + 270.0 * (shown_bar / 100.0);
             draw_ring_arc(px, cx, cy, 58.0, 3.0, 135.0, end_deg, fg);
         }
+        Color num_col = muted ? scale_alpha({246, 248, 252, 140}, alpha) : fg;
         double cell_w = measure_tabular_cell(g_face_num, 42);
         double nw = strlen(num_buf) * cell_w;
-        draw_text_tabular(px, g_face_num, 42, num_buf, cx - nw * 0.5, cy + 15.0, fg, cell_w);
+        draw_text_tabular(px, g_face_num, 42, num_buf, cx - nw * 0.5, cy + 12.0, num_col, cell_w);
+
+        Color icon_col = muted
+            ? scale_alpha({255, 110, 110, 235}, alpha)
+            : scale_alpha({232, 236, 244, 215}, alpha);
+        int waves = (shown_num > 35) ? 2 : (shown_num > 0 ? 1 : 0);
+        draw_speaker_icon(px, cx + 1.0, cy + 52.0, 1.25, icon_col, waves, muted);
     } else {
         /* A: Native LG vertical slider translucent pill */
         double pw = 82.0, ph = 248.0;
@@ -940,11 +1031,7 @@ static void handle_direct_cmd(char cmd) {
         g_last_direct_cmd_ms = t;
         g_muted = !g_muted;
         g_sonos.enqueue_mute(g_muted);
-        if (g_muted) {
-            if (g_showing) hide_overlay();
-        } else {
-            show_overlay(g_arc_vol >= 0 ? g_arc_vol : 0, false);
-        }
+        show_overlay(g_arc_vol >= 0 ? g_arc_vol : 0, g_muted);
     }
 }
 
