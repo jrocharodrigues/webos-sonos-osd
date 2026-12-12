@@ -23,7 +23,7 @@
         "sourceUrl": "https://github.com/jrocharodrigues/webos-sonos-osd",
         "ipkUrl": "com.impecabel.sonososd_1.0.0_arm.ipk",
         "ipkHash": {
-          "sha256": "b5d531b3f0b2812c366abe6016414f0443bebec84d36a33eb9979086205347e3"
+          "sha256": "0328e08f91ca9fba5c27fe26113de4db01cf1416209a2bcc08b70e291721935a"
         },
         "rootRequired": true
       }

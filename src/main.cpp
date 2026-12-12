@@ -29,9 +29,9 @@
 
 #define APPID "com.impecabel.sonososd"
 #define LOGF  "/tmp/webos-sonos-osd.log"
-#define KEY_REMAP_VOLUP   1197
-#define KEY_REMAP_VOLDOWN 1198
-#define KEY_REMAP_MUTE    1199
+#define KEY_REMAP_VOLUP   1236
+#define KEY_REMAP_VOLDOWN 1237
+#define KEY_REMAP_MUTE    1238
 #define W     1920
 #define H     1080
 
