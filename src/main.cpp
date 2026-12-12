@@ -545,6 +545,20 @@ static void ensure_anim_running() {
     }
 }
 
+static void hide_overlay_now() {
+    g_showing = false;
+    g_anim_alpha = 0.0;
+    if (g_hide_timer_id) {
+        g_source_remove(g_hide_timer_id);
+        g_hide_timer_id = 0;
+    }
+    if (g_anim_timer_id) {
+        g_source_remove(g_anim_timer_id);
+        g_anim_timer_id = 0;
+    }
+    attach_blank();
+}
+
 static void hide_overlay() {
     if (!g_showing && g_anim_alpha <= 0.0) return;
     g_showing = false;
@@ -618,14 +632,14 @@ static gboolean on_sonos_main(gpointer data) {
     bool changed = false;
     long long t = now_ms();
     bool direct_busy = (t - g_last_direct_cmd_ms < 250);
-    if (!direct_busy) {
-        if (u->mute == 0 || u->mute == 1) {
-            bool m = (u->mute == 1);
-            if (m != g_muted) {
-                g_muted = m;
-                if (g_muted && g_showing) hide_overlay();
-            }
+    if (u->mute == 0 || u->mute == 1) {
+        bool m = (u->mute == 1);
+        if (m != g_muted) {
+            g_muted = m;
+            if (g_muted) hide_overlay_now();
         }
+    }
+    if (!direct_busy) {
         if (u->vol >= 0 && u->vol <= 100) {
             g_last_confirmed_arc = u->vol;
             if (u->vol != g_arc_vol) {
@@ -974,7 +988,7 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
                 if (ev[i].code != g_last_ev1_code || (t - g_last_ev1_ms >= 80)) {
                     g_last_ev1_code = ev[i].code;
                     g_last_ev1_ms = t;
-                    g_last_input_ms = t;
+                    g_last_input_ms = 0;
                     g_ignore_arc_until_ms = t + 550;
                     if (g_sonos.active.load()) {
                         g_sonos.trigger_fast_poll(1200);
@@ -982,7 +996,7 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
                         g_muted = !g_muted;
                         wake_arc_settle();
                     }
-                    if (g_showing) hide_overlay();
+                    hide_overlay_now();
                 }
             }
         }
