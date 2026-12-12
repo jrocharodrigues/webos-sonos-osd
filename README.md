@@ -32,16 +32,13 @@ ssh root@<TV_IP> 'chmod +x /var/lib/webosbrew/init.d/90-webos-sonos-osd && /var/
 
 ## Optional: Hide LG's Native Volume Overlay & Enable 1-Point Steps (`inputhook`)
 
-On webOS 11+ (Flutter SystemUI), LG's built-in volume bar (`+/-`) cannot be disabled via settings, and Sonos steps by 2 per click over HDMI-CEC. If you have **LG Input Hook** (`org.webosbrew.inputhook`) installed, remap Volume Up (`115`) and Volume Down (`114`) to unused keycodes `1236` and `1237` in `/home/root/.config/lginputhook/keybinds.json` (leaving Mute untouched so LG's native mute icon still appears):
+On webOS 11+ (Flutter SystemUI), LG's built-in volume bar (`+/-`) cannot be disabled via settings, and Sonos steps by 2 per click over HDMI-CEC.
 
-```json
-{
-  "115": { "action": "replace", "keycode": 1236 },
-  "114": { "action": "replace", "keycode": 1237 }
-}
-```
+If you have **LG Input Hook** (`org.webosbrew.inputhook`) installed, `webos-sonos-osd` integrates with it **automatically** — no manual config editing required:
 
-`webos-sonos-osd` listens for `1236`/`1237` directly on evdev (including hold-to-repeat), controls Sonos in **1-point** steps via UPnP, hides LG's native volume bar completely, and falls back to `com.webos.service.audio` whenever Sonos eARC is not active.
+- On startup, it adds `"115": { "action": "ignore" }` (Volume Up) and `"114": { "action": "ignore" }` (Volume Down) to `/home/root/.config/lginputhook/keybinds.json`, preserving any existing keybinds and leaving Mute (`113`) untouched so LG's native mute icon still appears.
+- It tails `inputhook`'s logs via `inotify` (zero latency, full hold-to-repeat), controls Sonos in **1-point** steps via UPnP, suppresses LG's native volume bar and HDMI input banner completely, and falls back to `com.webos.service.audio` whenever Sonos eARC is not active.
+- On stop, crash, or uninstall (even without rebooting), it automatically removes those `"115"`/`"114"` entries from `keybinds.json` (triggering an instant hot-reload in `inputhook`) and removes `/var/lib/webosbrew/init.d/90-webos-sonos-osd`, returning volume buttons to stock LG behavior.
 
 ## Compatibility & Testing
 

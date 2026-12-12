@@ -58,7 +58,7 @@ def build(tarname, entries):
         ti.mtime = 1795560088
         if ti.isdir():
             ti.mode = 0o777
-        elif os.path.basename(path) == "webos-sonos-osd":
+        elif os.path.basename(path) in ("webos-sonos-osd", "90-webos-sonos-osd"):
             ti.mode = 0o755
         else:
             ti.mode = 0o644
@@ -110,24 +110,40 @@ cat > "$ROOT/${APPID}.manifest.json" <<EOF
 }
 EOF
 echo "manifest built: ${APPID}.manifest.json (sha256=$SHA256)"
+if [ -f "$ROOT/apps.json" ]; then
+  python3 - "$ROOT/apps.json" "$SHA256" <<'PYEOF'
+import json, sys
+p, sha = sys.argv[1], sys.argv[2]
+d = json.load(open(p))
+d["packages"][0]["manifest"]["ipkHash"]["sha256"] = sha
+with open(p, "w") as f:
+    json.dump(d, f, indent=2)
+    f.write("\n")
+PYEOF
+  echo "apps.json updated (sha256=$SHA256)"
+fi
 
 REMOTE_IPK="/media/developer/apps/sonososd_${STAMP}.ipk"
-ssh "root@$TV" "killall -9 webos-sonos-osd 2>/dev/null || true; mkdir -p /media/developer/apps; rm -f /media/developer/apps/sonososd*.ipk"
+LOCAL_BIN_SHA="$(shasum -a 256 "$ROOT/build/webos-sonos-osd" | awk '{print $1}')"
+ssh "root@$TV" "rm -f /tmp/webos-sonos-osd.pid; killall webos-sonos-osd 2>/dev/null || true; sleep 1; killall -9 webos-sonos-osd 2>/dev/null || true; mkdir -p /media/developer/apps; rm -f /media/developer/apps/sonososd*.ipk"
 scp "$IPK" "root@$TV:$REMOTE_IPK"
 
 echo "=== install:"
-ssh "root@$TV" "luna-send -w 30 -n 3 -f luna://com.webos.appInstallService/dev/install '{\"id\":\"$APPID\",\"ipkUrl\":\"$REMOTE_IPK\",\"subscribe\":true}'" | grep -E 'returnValue|errorText|state' || true
+ssh "root@$TV" "luna-send -w 30000 -n 5 -f luna://com.webos.appInstallService/dev/install '{\"id\":\"$APPID\",\"ipkUrl\":\"$REMOTE_IPK\",\"subscribe\":true}'" | grep -E 'returnValue|errorText|state' || true
 
 echo "=== files:"
+REMOTE_BIN="/media/developer/apps/usr/palm/applications/$APPID/webos-sonos-osd"
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  if ssh "root@$TV" "ls /media/developer/apps/usr/palm/applications/$APPID/webos-sonos-osd >/dev/null 2>&1"; then
-    ssh "root@$TV" "chmod 0755 /media/developer/apps/usr/palm/applications/$APPID/webos-sonos-osd"
+  RSHA="$(ssh "root@$TV" "sha256sum $REMOTE_BIN 2>/dev/null | awk '{print \$1}'" || true)"
+  if [ "$RSHA" = "$LOCAL_BIN_SHA" ]; then
+    ssh "root@$TV" "chmod 0755 $REMOTE_BIN"
     echo "files: ok"
     break
   fi
   sleep 1
 done
-ssh "root@$TV" "ls /media/developer/apps/usr/palm/applications/$APPID/webos-sonos-osd >/dev/null 2>&1" || { echo "files: MISSING"; exit 1; }
+RSHA="$(ssh "root@$TV" "sha256sum $REMOTE_BIN 2>/dev/null | awk '{print \$1}'" || true)"
+[ "$RSHA" = "$LOCAL_BIN_SHA" ] || { echo "files: MISMATCH (expected $LOCAL_BIN_SHA, got $RSHA)"; exit 1; }
 if [ -f "$ROOT/scripts/90-webos-sonos-osd" ] && ssh "root@$TV" "[ -d /var/lib/webosbrew/init.d ]" 2>/dev/null; then
   scp -q "$ROOT/scripts/90-webos-sonos-osd" "root@$TV:/var/lib/webosbrew/init.d/90-webos-sonos-osd"
   ssh "root@$TV" "chmod 0755 /var/lib/webosbrew/init.d/90-webos-sonos-osd"

@@ -20,6 +20,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <glib.h>
+#include <glib-unix.h>
 #include <json-c/json.h>
 #include <luna-service2/lunaservice.h>
 #include <signal.h>
@@ -28,6 +29,11 @@
 #include "sonos_upnp.h"
 
 #define APPID "com.impecabel.sonososd"
+#define APP_DIR "/media/developer/apps/usr/palm/applications/" APPID
+#define APP_BIN APP_DIR "/webos-sonos-osd"
+#define INIT_SCRIPT "/var/lib/webosbrew/init.d/90-webos-sonos-osd"
+#define KEYBINDS_DIR "/home/root/.config/lginputhook"
+#define KEYBINDS_PATH "/home/root/.config/lginputhook/keybinds.json"
 #define LOGF  "/tmp/webos-sonos-osd.log"
 #define KEY_REMAP_VOLUP   1236
 #define KEY_REMAP_VOLDOWN 1237
@@ -574,9 +580,11 @@ static gboolean hide_timer_cb(gpointer data) {
     return FALSE;
 }
 
+static long long g_mute_suppress_until_ms = 0;
+
 static void show_overlay(int vol, bool muted) {
-    if (muted) {
-        if (g_showing) hide_overlay();
+    if (muted || now_ms() < g_mute_suppress_until_ms) {
+        if (g_showing) hide_overlay_now();
         return;
     }
     bool was_hidden = (!g_showing && g_anim_alpha <= 0.01);
@@ -967,6 +975,7 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
 
             if (is_vol) {
                 int dir = (ev[i].code == KEY_VOLUMEUP) ? 1 : -1;
+                g_mute_suppress_until_ms = 0;
                 g_last_input_ms = t;
                 g_last_input_dir = dir;
                 g_ignore_arc_until_ms = t + 550;
@@ -989,6 +998,7 @@ static gboolean evdev_io_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
                     g_last_ev1_code = ev[i].code;
                     g_last_ev1_ms = t;
                     g_last_input_ms = 0;
+                    g_mute_suppress_until_ms = t + 1200;
                     g_ignore_arc_until_ms = t + 550;
                     if (g_sonos.active.load()) {
                         g_sonos.trigger_fast_poll(1200);
@@ -1029,6 +1039,7 @@ static void handle_direct_cmd(char cmd) {
 
     if (cmd == '+' || cmd == '-') {
         int dir = (cmd == '+') ? 1 : -1;
+        g_mute_suppress_until_ms = 0;
         g_last_input_ms = t;
         g_last_input_dir = dir;
         g_last_direct_cmd_ms = t;
@@ -1244,6 +1255,266 @@ static void init_cec_log() {
     g_io_channel_unref(ch);
 }
 
+/* --- Optional inputhook log tailing (when 115/114 are set to "ignore" in keybinds.json) --- */
+struct HookLogState {
+    const char *path;
+    int fd;
+    ino_t ino;
+    std::string buf;
+};
+static HookLogState g_hook_logs[2] = {
+    {"/tmp/lginput-hook-lginput2.log", -1, 0, ""},
+    {"/tmp/lginput-hook-micomservice.log", -1, 0, ""}
+};
+static bool g_hook_ignore_up = false;
+static bool g_hook_ignore_down = false;
+static bool g_managed_key_up = false;
+static bool g_managed_key_down = false;
+static bool g_hook_keys_ensured = false;
+static bool g_daemon_mode = false;
+static int g_missing_app_checks = 0;
+
+static bool is_inputhook_active() {
+    return access("/tmp/lginput-hook-lginput2.log", F_OK) == 0 ||
+           access("/tmp/lginput-hook-micomservice.log", F_OK) == 0;
+}
+
+static bool write_json_file_inplace(const char *path, json_object *root) {
+    const char *out = json_object_to_json_string_ext(
+        root, JSON_C_TO_STRING_PRETTY | JSON_C_TO_STRING_SPACED | JSON_C_TO_STRING_NOSLASHESCAPE);
+    if (!out) return false;
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    size_t len = strlen(out);
+    bool ok = (fwrite(out, 1, len, f) == len) && (fwrite("\n", 1, 1, f) == 1);
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    return ok;
+}
+
+static json_object *read_keybinds_json(bool create_if_missing) {
+    FILE *f = fopen(KEYBINDS_PATH, "rb");
+    if (!f) {
+        if (create_if_missing && errno == ENOENT) {
+            return json_object_new_object();
+        }
+        return NULL;
+    }
+    char buf[16384];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    if (n == 0) {
+        return create_if_missing ? json_object_new_object() : NULL;
+    }
+    json_object *root = json_tokener_parse(buf);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        return NULL;
+    }
+    return root;
+}
+
+static bool keybind_is_ignore(json_object *root, const char *key) {
+    json_object *k = NULL, *act = NULL;
+    if (!json_object_object_get_ex(root, key, &k) || !k || !json_object_is_type(k, json_type_object))
+        return false;
+    if (!json_object_object_get_ex(k, "action", &act) || !act)
+        return false;
+    const char *s = json_object_get_string(act);
+    return s && strcmp(s, "ignore") == 0;
+}
+
+static void refresh_inputhook_keybinds() {
+    g_hook_ignore_up = false;
+    g_hook_ignore_down = false;
+    json_object *root = read_keybinds_json(false);
+    if (!root) return;
+    g_hook_ignore_up = keybind_is_ignore(root, "115");
+    g_hook_ignore_down = keybind_is_ignore(root, "114");
+    json_object_put(root);
+}
+
+static void ensure_inputhook_keybinds() {
+    if (g_hook_keys_ensured || !g_daemon_mode || geteuid() != 0 || !is_inputhook_active())
+        return;
+    mkdir("/home/root/.config", 0755);
+    mkdir(KEYBINDS_DIR, 0755);
+    json_object *root = read_keybinds_json(true);
+    if (!root) {
+        logmsg("earc: keybinds.json unreadable, leaving untouched\n");
+        g_hook_keys_ensured = true;
+        return;
+    }
+    bool changed = false;
+    const char *keys[2] = {"115", "114"};
+    bool *managed[2] = {&g_managed_key_up, &g_managed_key_down};
+    for (int i = 0; i < 2; i++) {
+        json_object *existing = NULL;
+        if (!json_object_object_get_ex(root, keys[i], &existing) || !existing) {
+            json_object *entry = json_object_new_object();
+            json_object_object_add(entry, "action", json_object_new_string("ignore"));
+            json_object_object_add(root, keys[i], entry);
+            *managed[i] = true;
+            changed = true;
+        } else if (keybind_is_ignore(root, keys[i])) {
+            *managed[i] = true;
+        } else {
+            *managed[i] = false;
+        }
+    }
+    if (changed) {
+        if (write_json_file_inplace(KEYBINDS_PATH, root)) {
+            logmsg("earc: inputhook keybinds enabled (115=%d 114=%d)\n",
+                   g_managed_key_up ? 1 : 0, g_managed_key_down ? 1 : 0);
+        } else {
+            logmsg("earc: failed to write %s\n", KEYBINDS_PATH);
+        }
+    }
+    json_object_put(root);
+    g_hook_keys_ensured = true;
+    refresh_inputhook_keybinds();
+}
+
+static void restore_inputhook_keybinds() {
+    if (!g_managed_key_up && !g_managed_key_down) return;
+    json_object *root = read_keybinds_json(false);
+    if (root) {
+        bool changed = false;
+        if (g_managed_key_up && keybind_is_ignore(root, "115")) {
+            json_object_object_del(root, "115");
+            changed = true;
+        }
+        if (g_managed_key_down && keybind_is_ignore(root, "114")) {
+            json_object_object_del(root, "114");
+            changed = true;
+        }
+        if (changed) {
+            if (write_json_file_inplace(KEYBINDS_PATH, root)) {
+                logmsg("earc: inputhook keybinds restored\n");
+            }
+        }
+        json_object_put(root);
+    }
+    g_managed_key_up = false;
+    g_managed_key_down = false;
+    g_hook_ignore_up = false;
+    g_hook_ignore_down = false;
+}
+
+static gboolean on_term_signal(gpointer data) {
+    (void)data;
+    logmsg("earc: received termination signal, cleaning up\n");
+    running = 0;
+    restore_inputhook_keybinds();
+    hide_overlay_now();
+    if (g_loop) g_main_loop_quit(g_loop);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean self_check_cb(gpointer data) {
+    (void)data;
+    if (access(APP_BIN, F_OK) != 0 && access(APP_DIR "/appinfo.json", F_OK) != 0) {
+        g_missing_app_checks++;
+        if (g_missing_app_checks >= 3) {
+            logmsg("earc: app uninstalled, restoring keybinds and removing autostart\n");
+            restore_inputhook_keybinds();
+            unlink(INIT_SCRIPT);
+            hide_overlay_now();
+            running = 0;
+            if (g_loop) g_main_loop_quit(g_loop);
+            return G_SOURCE_REMOVE;
+        }
+    } else {
+        g_missing_app_checks = 0;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void open_hook_log(HookLogState &st, bool seek_end) {
+    if (st.fd >= 0) { close(st.fd); st.fd = -1; }
+    int fd = open(st.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat sb;
+    if (fstat(fd, &sb) == 0) st.ino = sb.st_ino;
+    if (seek_end) lseek(fd, 0, SEEK_END);
+    st.fd = fd;
+    st.buf.clear();
+}
+
+static void handle_hook_line(const char *line) {
+    if (strstr(line, "Keybinds reloaded")) {
+        refresh_inputhook_keybinds();
+        return;
+    }
+    if (!g_hook_ignore_up && !g_hook_ignore_down) return;
+    /* lginput2: "lginput_uinput_send_button called: keyid=10, state=1 uinput_code=115"
+     * micomservice: "write to /dev/uinput: code=115, value=1" */
+    bool is_press = (strstr(line, "state=1 ") != NULL || strstr(line, "state=2 ") != NULL ||
+                     strstr(line, "value=1") != NULL || strstr(line, "value=2") != NULL);
+    if (!is_press) return;
+    if (g_hook_ignore_up && (strstr(line, "uinput_code=115") != NULL || strstr(line, "code=115,") != NULL)) {
+        handle_direct_cmd('+');
+    } else if (g_hook_ignore_down && (strstr(line, "uinput_code=114") != NULL || strstr(line, "code=114,") != NULL)) {
+        handle_direct_cmd('-');
+    }
+}
+
+static void drain_inputhook_logs() {
+    if (!g_hook_keys_ensured && is_inputhook_active()) {
+        ensure_inputhook_keybinds();
+    }
+    for (int i = 0; i < 2; i++) {
+        HookLogState &st = g_hook_logs[i];
+        struct stat sb;
+        if (stat(st.path, &sb) == 0) {
+            if (st.fd < 0 || sb.st_ino != st.ino) {
+                open_hook_log(st, false);
+            } else if (sb.st_size < lseek(st.fd, 0, SEEK_CUR)) {
+                lseek(st.fd, 0, SEEK_SET);
+                st.buf.clear();
+            }
+        }
+        if (st.fd < 0) continue;
+        char buf[4096];
+        ssize_t n;
+        while ((n = read(st.fd, buf, sizeof(buf))) > 0) {
+            st.buf.append(buf, (size_t)n);
+            size_t pos;
+            while ((pos = st.buf.find('\n')) != std::string::npos) {
+                std::string line = st.buf.substr(0, pos);
+                st.buf.erase(0, pos + 1);
+                handle_hook_line(line.c_str());
+            }
+        }
+    }
+}
+
+static gboolean inputhook_inotify_cb(GIOChannel *src, GIOCondition cond, gpointer data) {
+    (void)cond; (void)data;
+    int fd = g_io_channel_unix_get_fd(src);
+    char buf[4096];
+    while (read(fd, buf, sizeof(buf)) > 0) {}
+    drain_inputhook_logs();
+    return TRUE;
+}
+
+static void init_inputhook_logs() {
+    ensure_inputhook_keybinds();
+    refresh_inputhook_keybinds();
+    open_hook_log(g_hook_logs[0], true);
+    open_hook_log(g_hook_logs[1], true);
+    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (ifd < 0) return;
+    inotify_add_watch(ifd, "/tmp", IN_MODIFY | IN_CREATE | IN_MOVED_TO);
+    GIOChannel *ch = g_io_channel_unix_new(ifd);
+    g_io_channel_set_encoding(ch, NULL, NULL);
+    g_io_channel_set_close_on_unref(ch, TRUE);
+    g_io_add_watch(ch, G_IO_IN, inputhook_inotify_cb, NULL);
+    g_io_channel_unref(ch);
+}
+
 struct WaylandGSource {
     GSource base;
     GPollFD pfd;
@@ -1367,6 +1638,7 @@ int main(int argc, char **argv) {
         }
     }
     logmsg("earc: start nid=%s daemon=%d\n", nid.c_str(), daemon_mode ? 1 : 0);
+    g_daemon_mode = daemon_mode;
     if (!daemon_mode && try_elevate_and_autostart(nid)) {
         logmsg("earc: elevated via hbchannel, exiting jailed launcher\n");
         return 0;
@@ -1448,6 +1720,7 @@ int main(int argc, char **argv) {
     init_evdev();
     init_cmd_fifo();
     init_cec_log();
+    init_inputhook_logs();
     g_sonos.start(on_sonos_bg, NULL);
 
     if (!LSCall(ls, "luna://com.webos.service.audio/master/getVolume",
@@ -1477,8 +1750,18 @@ int main(int argc, char **argv) {
     g_source_attach(&ws->base, NULL);
     g_source_unref(&ws->base);
 
+    g_unix_signal_add(SIGTERM, on_term_signal, NULL);
+    g_unix_signal_add(SIGINT, on_term_signal, NULL);
+    g_unix_signal_add(SIGHUP, on_term_signal, NULL);
+    if (daemon_mode && access(APP_BIN, F_OK) == 0) {
+        g_timeout_add_seconds(2, self_check_cb, NULL);
+    }
+
     g_main_loop_run(g_loop);
 
+    restore_inputhook_keybinds();
+    hide_overlay_now();
+    g_sonos.stop.store(true);
     logmsg("earc: exiting\n");
     return 0;
 }

@@ -1,7 +1,53 @@
 #!/bin/sh
 # Homebrew Channel autostart for webos-sonos-osd (--daemon --style f)
 BIN="/media/developer/apps/usr/palm/applications/com.impecabel.sonososd/webos-sonos-osd"
-[ -x "$BIN" ] || exit 0
+SELF="/var/lib/webosbrew/init.d/90-webos-sonos-osd"
+KEYBINDS="/home/root/.config/lginputhook/keybinds.json"
+PIDFILE="/tmp/webos-sonos-osd.pid"
+
+cleanup_keybinds() {
+    [ -f "$KEYBINDS" ] || return 0
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$KEYBINDS" <<'PYEOF' 2>/dev/null || true
+import json, sys
+p = sys.argv[1]
+try:
+    with open(p, "r") as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+changed = False
+for k in ("115", "114"):
+    v = d.get(k)
+    if isinstance(v, dict) and v.get("action") == "ignore":
+        del d[k]
+        changed = True
+if changed:
+    with open(p, "w") as f:
+        json.dump(d, f, indent=2)
+        f.write("\n")
+PYEOF
+    elif command -v node >/dev/null 2>&1; then
+        node -e '
+const fs = require("fs"), p = process.argv[1];
+let d; try { d = JSON.parse(fs.readFileSync(p, "utf8")); } catch (e) { process.exit(0); }
+if (!d || typeof d !== "object" || Array.isArray(d)) process.exit(0);
+let changed = false;
+for (const k of ["115", "114"]) {
+  if (d[k] && typeof d[k] === "object" && d[k].action === "ignore") { delete d[k]; changed = true; }
+}
+if (changed) fs.writeFileSync(p, JSON.stringify(d, null, 2) + "\n");
+' "$KEYBINDS" 2>/dev/null || true
+    fi
+}
+
+if [ ! -x "$BIN" ]; then
+    cleanup_keybinds
+    rm -f "$PIDFILE" "$SELF"
+    exit 0
+fi
 
 (
     i=0
@@ -10,9 +56,22 @@ BIN="/media/developer/apps/usr/palm/applications/com.impecabel.sonososd/webos-so
         i=$((i + 1))
     done
     sleep 2
+    rm -f "$PIDFILE"
+    killall webos-sonos-osd 2>/dev/null
+    j=0
+    while pidof webos-sonos-osd >/dev/null 2>&1 && [ "$j" -lt 20 ]; do
+        usleep 100000 2>/dev/null || sleep 1
+        j=$((j + 1))
+    done
     killall -9 webos-sonos-osd 2>/dev/null
-    sleep 1
     export XDG_RUNTIME_DIR=/tmp/xdg
     export WAYLAND_DISPLAY=wayland-0
-    exec "$BIN" --daemon --style f </dev/null >/dev/null 2>&1
+    "$BIN" --daemon --style f </dev/null >/dev/null 2>&1 &
+    CHILD_PID=$!
+    echo "$CHILD_PID" > "$PIDFILE"
+    wait "$CHILD_PID"
+    if [ "$(cat "$PIDFILE" 2>/dev/null)" = "$CHILD_PID" ]; then
+        rm -f "$PIDFILE"
+        cleanup_keybinds
+    fi
 ) &
