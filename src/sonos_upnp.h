@@ -20,9 +20,10 @@
 struct SonosUpdate {
     int vol;      /* 0..100, or -1 if unknown */
     int mute;     /* 0/1, or -1 if unknown */
+    bool from_direct;
 };
 
-typedef void (*SonosCallback)(int vol, int mute, void *ctx);
+typedef void (*SonosCallback)(int vol, int mute, bool from_direct, void *ctx);
 
 struct SonosClient {
     std::string sonos_ip;
@@ -36,7 +37,7 @@ struct SonosClient {
     std::atomic<bool> active{false};
     std::atomic<bool> stop{false};
     std::atomic<long long> fast_poll_until_ms{0};
-    std::atomic<int> desired_vol{-1};
+    std::atomic<int> pending_delta{0};
     std::atomic<int> desired_mute{-1};
     int fail_count = 0;
     int wake_r = -1;
@@ -282,7 +283,7 @@ struct SonosClient {
         int vol = parse_attr_int(data.c_str(), "Volume channel=&quot;Master&quot;", "Volume channel=\"Master\"");
         int mute = parse_attr_int(data.c_str(), "Mute channel=&quot;Master&quot;", "Mute channel=\"Master\"");
         if ((vol >= 0 && vol <= 100) || (mute == 0 || mute == 1)) {
-            if (cb) cb(vol, mute, cb_ctx);
+            if (cb) cb(vol, mute, false, cb_ctx);
         }
     }
 
@@ -375,17 +376,27 @@ struct SonosClient {
         return false;
     }
 
-    bool set_volume_sync(int vol) {
+    bool set_relative_volume_sync(int delta, int &out_vol) {
+        out_vol = -1;
+        if (delta > 5) delta = 5;
+        if (delta < -5) delta = -5;
+        if (delta == 0) return true;
         char xml[512];
         snprintf(xml, sizeof(xml),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
             "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
-            "<s:Body><u:SetVolume xmlns:u=\"urn:schemas-upnp-org:service:RenderingControl:1\">"
+            "<s:Body><u:SetRelativeVolume xmlns:u=\"urn:schemas-upnp-org:service:RenderingControl:1\">"
             "<InstanceID>0</InstanceID><Channel>Master</Channel>"
-            "<DesiredVolume>%d</DesiredVolume></u:SetVolume></s:Body></s:Envelope>", vol);
+            "<Adjustment>%d</Adjustment></u:SetRelativeVolume></s:Body></s:Envelope>", delta);
         std::string resp;
-        return soap_post("SetVolume", xml, resp);
+        if (!soap_post("SetRelativeVolume", xml, resp)) return false;
+        const char *vp = strstr(resp.c_str(), "<NewVolume>");
+        if (vp) {
+            int nv = atoi(vp + 11);
+            if (nv >= 0 && nv <= 100) out_vol = nv;
+        }
+        return true;
     }
 
     bool set_mute_sync(bool mute) {
@@ -409,7 +420,7 @@ struct SonosClient {
                     self->active.store(true);
                     int v = -1;
                     if (self->poll_get_volume(v) && self->cb) {
-                        self->cb(v, -1, self->cb_ctx);
+                        self->cb(v, -1, false, self->cb_ctx);
                     }
                 } else {
                     sleep(5);
@@ -417,10 +428,14 @@ struct SonosClient {
                 }
             }
 
-            int dv = self->desired_vol.exchange(-1);
-            if (dv >= 0 && dv <= 100) {
-                if (self->set_volume_sync(dv)) {
+            int delta = self->pending_delta.exchange(0);
+            if (delta != 0) {
+                int nv = -1;
+                if (self->set_relative_volume_sync(delta, nv)) {
                     self->fail_count = 0;
+                    if (nv >= 0 && nv <= 100 && self->cb) {
+                        self->cb(nv, -1, true, self->cb_ctx);
+                    }
                 } else if (++self->fail_count >= 2) {
                     self->active.store(false);
                     self->sid.clear();
@@ -440,7 +455,11 @@ struct SonosClient {
 
             long long t = now_ms();
             if (t - self->last_sub_ms > 900000) {
-                if (!self->subscribe_gena() && ++self->fail_count >= 2) {
+                bool sub_ok = self->subscribe_gena();
+                if (!sub_ok && self->sid.empty()) {
+                    sub_ok = self->subscribe_gena();
+                }
+                if (!sub_ok && ++self->fail_count >= 2) {
                     self->active.store(false);
                     self->sid.clear();
                     continue;
@@ -473,7 +492,7 @@ struct SonosClient {
                 int v = -1;
                 if (self->poll_get_volume(v)) {
                     self->fail_count = 0;
-                    if (self->cb) self->cb(v, -1, self->cb_ctx);
+                    if (self->cb) self->cb(v, -1, false, self->cb_ctx);
                 } else if (++self->fail_count >= 2) {
                     self->active.store(false);
                     self->sid.clear();
@@ -497,8 +516,14 @@ struct SonosClient {
         }
     }
 
-    void enqueue_volume(int vol) {
-        desired_vol.store(vol);
+    void enqueue_volume_delta(int delta) {
+        int cur = pending_delta.load();
+        for (;;) {
+            int next = cur + delta;
+            if (next > 5) next = 5;
+            if (next < -5) next = -5;
+            if (pending_delta.compare_exchange_weak(cur, next)) break;
+        }
         if (wake_w >= 0) { char b = 1; write(wake_w, &b, 1); }
     }
 

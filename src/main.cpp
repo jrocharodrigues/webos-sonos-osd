@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <string>
@@ -44,6 +45,12 @@
 static void logmsg(const char *fmt, ...) {
     FILE *f = fopen(LOGF, "a");
     if (!f) return;
+    time_t now = time(NULL);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    char ts[32];
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm_now);
+    fprintf(f, "[%s] ", ts);
     va_list ap;
     va_start(ap, fmt);
     vfprintf(f, fmt, ap);
@@ -647,8 +654,13 @@ static gboolean on_sonos_main(gpointer data) {
             if (g_muted) hide_overlay_now();
         }
     }
-    if (!direct_busy) {
+    bool apply_vol = (!direct_busy) || (u->from_direct && g_sonos.pending_delta.load() == 0);
+    if (apply_vol) {
         if (u->vol >= 0 && u->vol <= 100) {
+            if (g_arc_vol >= 0 && abs(u->vol - g_arc_vol) >= 10) {
+                logmsg("earc: volume jump %d -> %d (from_direct=%d)\n",
+                       g_arc_vol, u->vol, u->from_direct ? 1 : 0);
+            }
             g_last_confirmed_arc = u->vol;
             if (u->vol != g_arc_vol) {
                 g_arc_vol = u->vol;
@@ -663,9 +675,9 @@ static gboolean on_sonos_main(gpointer data) {
     return FALSE;
 }
 
-static void on_sonos_bg(int vol, int mute, void *ctx) {
+static void on_sonos_bg(int vol, int mute, bool from_direct, void *ctx) {
     (void)ctx;
-    SonosUpdate *u = new SonosUpdate{vol, mute};
+    SonosUpdate *u = new SonosUpdate{vol, mute, from_direct};
     g_idle_add(on_sonos_main, u);
 }
 
@@ -1048,11 +1060,8 @@ static void handle_direct_cmd(char cmd) {
             g_sonos.enqueue_mute(false);
         }
         if (g_arc_vol < 0) g_arc_vol = 0;
-        int next_vol = std::max(0, std::min(100, g_arc_vol + dir));
-        if (next_vol != g_arc_vol) {
-            g_arc_vol = next_vol;
-            g_sonos.enqueue_volume(g_arc_vol);
-        }
+        g_arc_vol = std::max(0, std::min(100, g_arc_vol + dir));
+        g_sonos.enqueue_volume_delta(dir);
         show_overlay(g_arc_vol, false);
     } else if (cmd == 'm') {
         g_last_input_ms = t;
@@ -1443,22 +1452,23 @@ static void open_hook_log(HookLogState &st, bool seek_end) {
     st.buf.clear();
 }
 
-static void handle_hook_line(const char *line) {
+static char parse_hook_line(const char *line) {
     if (strstr(line, "Keybinds reloaded")) {
         refresh_inputhook_keybinds();
-        return;
+        return 0;
     }
-    if (!g_hook_ignore_up && !g_hook_ignore_down) return;
+    if (!g_hook_ignore_up && !g_hook_ignore_down) return 0;
     /* lginput2: "lginput_uinput_send_button called: keyid=10, state=1 uinput_code=115"
      * micomservice: "write to /dev/uinput: code=115, value=1" */
     bool is_press = (strstr(line, "state=1 ") != NULL || strstr(line, "state=2 ") != NULL ||
                      strstr(line, "value=1") != NULL || strstr(line, "value=2") != NULL);
-    if (!is_press) return;
+    if (!is_press) return 0;
     if (g_hook_ignore_up && (strstr(line, "uinput_code=115") != NULL || strstr(line, "code=115,") != NULL)) {
-        handle_direct_cmd('+');
+        return '+';
     } else if (g_hook_ignore_down && (strstr(line, "uinput_code=114") != NULL || strstr(line, "code=114,") != NULL)) {
-        handle_direct_cmd('-');
+        return '-';
     }
+    return 0;
 }
 
 static void drain_inputhook_logs() {
@@ -1470,13 +1480,18 @@ static void drain_inputhook_logs() {
         struct stat sb;
         if (stat(st.path, &sb) == 0) {
             if (st.fd < 0 || sb.st_ino != st.ino) {
-                open_hook_log(st, false);
-            } else if (sb.st_size < lseek(st.fd, 0, SEEK_CUR)) {
-                lseek(st.fd, 0, SEEK_SET);
-                st.buf.clear();
+                /* Never replay existing historical keypresses when opening/reopening a log */
+                open_hook_log(st, true);
+            } else {
+                off_t cur = lseek(st.fd, 0, SEEK_CUR);
+                if (cur < 0 || sb.st_size < cur) {
+                    lseek(st.fd, 0, (sb.st_size <= 256) ? SEEK_SET : SEEK_END);
+                    st.buf.clear();
+                }
             }
         }
         if (st.fd < 0) continue;
+        std::vector<char> cmds;
         char buf[4096];
         ssize_t n;
         while ((n = read(st.fd, buf, sizeof(buf))) > 0) {
@@ -1485,7 +1500,15 @@ static void drain_inputhook_logs() {
             while ((pos = st.buf.find('\n')) != std::string::npos) {
                 std::string line = st.buf.substr(0, pos);
                 st.buf.erase(0, pos + 1);
-                handle_hook_line(line.c_str());
+                char c = parse_hook_line(line.c_str());
+                if (c != 0) cmds.push_back(c);
+            }
+        }
+        if (cmds.size() > 4) {
+            logmsg("earc: dropped hook burst (%zu cmds from %s)\n", cmds.size(), st.path);
+        } else {
+            for (size_t k = 0; k < cmds.size(); k++) {
+                handle_direct_cmd(cmds[k]);
             }
         }
     }
