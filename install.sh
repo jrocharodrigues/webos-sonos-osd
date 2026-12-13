@@ -5,8 +5,8 @@ set -e
 
 TV="${1:?usage: sh install.sh <TV_IP>}"
 APPID=com.impecabel.sonososd
-VERSION=1.0.0
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/appinfo.json")"
 SDK="${WEBOS_SDK:-$(cd "$ROOT/.." && pwd)/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
 TOOLCHAIN="$SDK/share/buildroot/toolchainfile.cmake"
 WORK="$ROOT/.build"
@@ -111,16 +111,19 @@ cat > "$ROOT/${APPID}.manifest.json" <<EOF
 EOF
 echo "manifest built: ${APPID}.manifest.json (sha256=$SHA256)"
 if [ -f "$ROOT/apps.json" ]; then
-  python3 - "$ROOT/apps.json" "$SHA256" <<'PYEOF'
+  python3 - "$ROOT/apps.json" "$VERSION" "$APPID" "$SHA256" <<'PYEOF'
 import json, sys
-p, sha = sys.argv[1], sys.argv[2]
+p, ver, appid, sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 d = json.load(open(p))
-d["packages"][0]["manifest"]["ipkHash"]["sha256"] = sha
+m = d["packages"][0]["manifest"]
+m["version"] = ver
+m["ipkUrl"] = f"{appid}_{ver}_arm.ipk"
+m["ipkHash"]["sha256"] = sha
 with open(p, "w") as f:
     json.dump(d, f, indent=2)
     f.write("\n")
 PYEOF
-  echo "apps.json updated (sha256=$SHA256)"
+  echo "apps.json updated (version=$VERSION sha256=$SHA256)"
 fi
 
 REMOTE_IPK="/media/developer/apps/sonososd_${STAMP}.ipk"
