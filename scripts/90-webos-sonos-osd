@@ -45,7 +45,7 @@ if (changed) fs.writeFileSync(p, JSON.stringify(d, null, 2) + "\n");
 
 if [ ! -x "$BIN" ]; then
     cleanup_keybinds
-    rm -f "$PIDFILE" "$SELF"
+    rm -f "$PIDFILE" "$SELF" /home/root/.config/webos-sonos-osd.sonos_ip
     exit 0
 fi
 

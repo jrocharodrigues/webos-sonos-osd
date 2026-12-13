@@ -705,9 +705,10 @@ static bool arc_cb(LSHandle *h, LSMessage *msg, void *ctx) {
                 json_object_put(root);
                 return true;
             }
+            bool had_prev = (g_arc_vol >= 0);
             bool changed = (vol != g_arc_vol);
             g_arc_vol = vol;
-            if (g_is_arc_output && (changed || g_showing)) {
+            if (g_is_arc_output && (g_showing || (had_prev && changed && (g_native_vol_visible || (now_ms() - g_last_input_ms < 1500))))) {
                 show_overlay(g_arc_vol, g_muted);
             }
         }
@@ -845,9 +846,12 @@ static bool audio_cb(LSHandle *h, LSMessage *msg, void *ctx) {
             if (g_hide_timer_id) { g_source_remove(g_hide_timer_id); g_hide_timer_id = 0; }
             if (g_settle_timer_id) { g_source_remove(g_settle_timer_id); g_settle_timer_id = 0; }
             hide_overlay();
-        } else if (became_arc || (!g_has_evdev && activity)) {
+        } else if (became_arc) {
+            query_arc_now();
+            wake_arc_settle();
+        } else if (!g_has_evdev && activity) {
             int display_vol = (g_arc_vol >= 0) ? g_arc_vol : mvol;
-            if (!g_has_evdev && vol_stepped && g_arc_vol >= 0) {
+            if (vol_stepped && g_arc_vol >= 0) {
                 g_ignore_arc_until_ms = now_ms() + 550;
                 display_vol = std::max(0, std::min(100, g_arc_vol + step_dir * g_arc_step));
                 g_arc_vol = display_vol;
@@ -855,7 +859,6 @@ static bool audio_cb(LSHandle *h, LSMessage *msg, void *ctx) {
             if (display_vol >= 0 && display_vol <= 100) {
                 show_overlay(display_vol, g_muted);
             }
-            if (became_arc) query_arc_now();
             wake_arc_settle();
         }
     }
@@ -1210,10 +1213,11 @@ static void handle_cec_line(const char *line) {
     bool same_dir = (g_arc_vol >= 0) && ((cec_vol - g_arc_vol) * g_last_input_dir > 0);
     if (g_arc_vol < 0 || quiet || same_dir) {
         if (quiet) g_pending_opt_steps = 0;
+        bool had_prev = (g_arc_vol >= 0);
         bool changed = (cec_vol != g_arc_vol) || (cec_mute != g_muted);
         g_arc_vol = cec_vol;
         g_muted = cec_mute;
-        if (g_is_arc_output && (changed || g_showing || g_native_vol_visible)) {
+        if (g_is_arc_output && (g_showing || g_native_vol_visible || (had_prev && changed && (t - g_last_input_ms < 1500)))) {
             show_overlay(g_arc_vol, g_muted);
         }
     }
@@ -1429,6 +1433,7 @@ static gboolean self_check_cb(gpointer data) {
         if (g_missing_app_checks >= 3) {
             logmsg("earc: app uninstalled, restoring keybinds and removing autostart\n");
             restore_inputhook_keybinds();
+            unlink("/home/root/.config/webos-sonos-osd.sonos_ip");
             unlink(INIT_SCRIPT);
             hide_overlay_now();
             running = 0;

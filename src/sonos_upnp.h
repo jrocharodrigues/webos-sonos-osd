@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -13,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <string>
 #include <vector>
@@ -29,6 +31,7 @@ struct SonosClient {
     std::string sonos_ip;
     int sonos_port = 1400;
     std::string tv_ip;
+    std::string listen_ip;
     int listen_fd = -1;
     int listen_port = 0;
     int ctrl_fd = -1;
@@ -119,69 +122,218 @@ struct SonosClient {
         return !out.empty();
     }
 
-    bool discover_sonos() {
-        int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-        if (fd < 0) return false;
-        struct timeval tv{0, 600000};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    static bool is_soundbar_desc(const std::string &desc) {
+        return desc.find("Beam") != std::string::npos ||
+               desc.find("Arc") != std::string::npos ||
+               desc.find("Ray") != std::string::npos ||
+               desc.find("Playbar") != std::string::npos ||
+               desc.find("Playbase") != std::string::npos ||
+               desc.find("Soundbar") != std::string::npos;
+    }
 
-        const char *msearch =
-            "M-SEARCH * HTTP/1.1\r\n"
-            "HOST: 239.255.255.250:1900\r\n"
-            "MAN: \"ssdp:discover\"\r\n"
-            "MX: 1\r\n"
-            "ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n";
+    static std::string load_cached_ip() {
+        FILE *f = fopen("/home/root/.config/webos-sonos-osd.sonos_ip", "rb");
+        if (!f) return "";
+        char buf[64] = {0};
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
+            buf[--n] = '\0';
+        return std::string(buf);
+    }
 
-        struct sockaddr_in dst{};
-        dst.sin_family = AF_INET;
-        dst.sin_port = htons(1900);
-        inet_pton(AF_INET, "239.255.255.250", &dst.sin_addr);
-        sendto(fd, msearch, strlen(msearch), 0, (struct sockaddr *)&dst, sizeof(dst));
+    static void save_cached_ip(const std::string &ip) {
+        if (ip.empty()) return;
+        FILE *f = fopen("/home/root/.config/webos-sonos-osd.sonos_ip", "wb");
+        if (!f) return;
+        fprintf(f, "%s\n", ip.c_str());
+        fclose(f);
+    }
 
-        std::vector<std::string> candidates;
-        char buf[2048];
-        for (int tries = 0; tries < 12; tries++) {
-            struct sockaddr_in src{};
-            socklen_t slen = sizeof(src);
-            ssize_t r = recvfrom(fd, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&src, &slen);
-            if (r <= 0) break;
-            buf[r] = '\0';
-            if (strstr(buf, "Sonos")) {
-                char ipbuf[64];
-                if (inet_ntop(AF_INET, &src.sin_addr, ipbuf, sizeof(ipbuf))) {
-                    std::string ip(ipbuf);
-                    bool dup = false;
-                    for (size_t i = 0; i < candidates.size(); i++) {
-                        if (candidates[i] == ip) dup = true;
-                    }
-                    if (!dup) candidates.push_back(ip);
-                }
+    static bool get_lan_ipv4(std::string &out_ip) {
+        struct ifaddrs *ifa = NULL;
+        if (getifaddrs(&ifa) != 0 || !ifa) return false;
+        bool found = false;
+        for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+            if (!p->ifa_name || strcmp(p->ifa_name, "lo") == 0) continue;
+            char buf[64];
+            struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+            if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+                if (strncmp(buf, "127.", 4) == 0 || strncmp(buf, "169.254.", 8) == 0) continue;
+                out_ip = buf;
+                found = true;
+                break;
             }
         }
-        close(fd);
-        if (candidates.empty()) return false;
+        freeifaddrs(ifa);
+        return found;
+    }
 
-        /* Prefer soundbar models (Beam/Arc/Ray/Playbar/Playbase/Amp) if multiple Sonos exist */
-        sonos_ip = candidates[0];
+    static void scan_subnet_sonos(std::vector<std::string> &candidates) {
+        std::string my_ip;
+        if (!get_lan_ipv4(my_ip)) return;
+        size_t dot = my_ip.rfind('.');
+        if (dot == std::string::npos) return;
+        std::string prefix = my_ip.substr(0, dot + 1);
+
+        for (int base = 1; base <= 254; base += 64) {
+            int count = std::min(64, 255 - base);
+            struct pollfd pfds[64];
+            std::string ips[64];
+            for (int i = 0; i < count; i++) {
+                pfds[i].fd = -1;
+                pfds[i].events = POLLOUT;
+                pfds[i].revents = 0;
+                char ipbuf[32];
+                snprintf(ipbuf, sizeof(ipbuf), "%s%d", prefix.c_str(), base + i);
+                if (my_ip == ipbuf) continue;
+                ips[i] = ipbuf;
+                int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                if (fd < 0) continue;
+                struct sockaddr_in sa{};
+                sa.sin_family = AF_INET;
+                sa.sin_port = htons(1400);
+                inet_pton(AF_INET, ipbuf, &sa.sin_addr);
+                int r = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+                if (r == 0 || (r < 0 && errno == EINPROGRESS)) {
+                    pfds[i].fd = fd;
+                } else {
+                    close(fd);
+                }
+            }
+            long long deadline = now_ms() + 180;
+            while (true) {
+                long long rem = deadline - now_ms();
+                if (rem <= 0) break;
+                int active_fds = 0;
+                for (int i = 0; i < count; i++) if (pfds[i].fd >= 0) active_fds++;
+                if (active_fds == 0) break;
+                int pr = poll(pfds, (nfds_t)count, (int)rem);
+                if (pr <= 0) break;
+                for (int i = 0; i < count; i++) {
+                    if (pfds[i].fd < 0 || !pfds[i].revents) continue;
+                    int err = 0;
+                    socklen_t elen = sizeof(err);
+                    if ((pfds[i].revents & POLLOUT) &&
+                        getsockopt(pfds[i].fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+                        candidates.push_back(ips[i]);
+                    }
+                    close(pfds[i].fd);
+                    pfds[i].fd = -1;
+                }
+            }
+            for (int i = 0; i < count; i++) {
+                if (pfds[i].fd >= 0) close(pfds[i].fd);
+            }
+        }
+    }
+
+    bool pick_best_sonos(const std::vector<std::string> &candidates) {
+        std::string fallback;
         for (size_t i = 0; i < candidates.size(); i++) {
             std::string desc;
-            if (http_get_simple(candidates[i].c_str(), 1400, "/xml/device_description.xml", desc)) {
-                if (desc.find("Beam") != std::string::npos ||
-                    desc.find("Arc") != std::string::npos ||
-                    desc.find("Ray") != std::string::npos ||
-                    desc.find("Playbar") != std::string::npos ||
-                    desc.find("Playbase") != std::string::npos ||
-                    desc.find("Soundbar") != std::string::npos) {
-                    sonos_ip = candidates[i];
-                    break;
+            if (!http_get_simple(candidates[i].c_str(), 1400, "/xml/device_description.xml", desc))
+                continue;
+            if (desc.find("Sonos") == std::string::npos) continue;
+            if (fallback.empty()) fallback = candidates[i];
+            if (is_soundbar_desc(desc)) {
+                sonos_ip = candidates[i];
+                if (get_local_ip_for(sonos_ip.c_str(), sonos_port, tv_ip)) {
+                    save_cached_ip(sonos_ip);
+                    return true;
                 }
             }
         }
-        return get_local_ip_for(sonos_ip.c_str(), sonos_port, tv_ip);
+        if (!fallback.empty()) {
+            sonos_ip = fallback;
+            if (get_local_ip_for(sonos_ip.c_str(), sonos_port, tv_ip)) {
+                save_cached_ip(sonos_ip);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool discover_sonos() {
+        /* 1. Fast unicast probe of last-known Sonos IP (immune to Wi-Fi multicast drops) */
+        std::string cached = !sonos_ip.empty() ? sonos_ip : load_cached_ip();
+        if (!cached.empty()) {
+            std::string desc;
+            if (http_get_simple(cached.c_str(), 1400, "/xml/device_description.xml", desc) &&
+                desc.find("Sonos") != std::string::npos) {
+                sonos_ip = cached;
+                if (get_local_ip_for(sonos_ip.c_str(), sonos_port, tv_ip)) {
+                    save_cached_ip(sonos_ip);
+                    return true;
+                }
+            }
+        }
+
+        /* 2. SSDP multicast discovery */
+        std::vector<std::string> candidates;
+        int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd >= 0) {
+            struct timeval tv{0, 600000};
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            std::string lan_ip;
+            if (get_lan_ipv4(lan_ip)) {
+                struct in_addr mif{};
+                if (inet_pton(AF_INET, lan_ip.c_str(), &mif) == 1) {
+                    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mif, sizeof(mif));
+                }
+            }
+
+            const char *msearch =
+                "M-SEARCH * HTTP/1.1\r\n"
+                "HOST: 239.255.255.250:1900\r\n"
+                "MAN: \"ssdp:discover\"\r\n"
+                "MX: 1\r\n"
+                "ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n";
+
+            struct sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(1900);
+            inet_pton(AF_INET, "239.255.255.250", &dst.sin_addr);
+            sendto(fd, msearch, strlen(msearch), 0, (struct sockaddr *)&dst, sizeof(dst));
+
+            char buf[2048];
+            for (int tries = 0; tries < 12; tries++) {
+                struct sockaddr_in src{};
+                socklen_t slen = sizeof(src);
+                ssize_t r = recvfrom(fd, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&src, &slen);
+                if (r <= 0) break;
+                buf[r] = '\0';
+                if (strstr(buf, "Sonos")) {
+                    char ipbuf[64];
+                    if (inet_ntop(AF_INET, &src.sin_addr, ipbuf, sizeof(ipbuf))) {
+                        std::string ip(ipbuf);
+                        bool dup = false;
+                        for (size_t i = 0; i < candidates.size(); i++) {
+                            if (candidates[i] == ip) dup = true;
+                        }
+                        if (!dup) candidates.push_back(ip);
+                    }
+                }
+            }
+            close(fd);
+        }
+        if (!candidates.empty() && pick_best_sonos(candidates)) return true;
+
+        /* 3. Unicast /24 port-1400 fallback when router drops SSDP multicast */
+        candidates.clear();
+        scan_subnet_sonos(candidates);
+        return !candidates.empty() && pick_best_sonos(candidates);
     }
 
     bool start_gena_listener() {
-        if (listen_fd >= 0) return true;
+        if (listen_fd >= 0 && listen_ip == tv_ip) return true;
+        if (listen_fd >= 0) {
+            close(listen_fd);
+            listen_fd = -1;
+            listen_port = 0;
+            listen_ip.clear();
+        }
         int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 0) return false;
         int one = 1;
@@ -201,6 +353,7 @@ struct SonosClient {
         }
         listen_fd = fd;
         listen_port = ntohs(sa.sin_port);
+        listen_ip = tv_ip;
         return true;
     }
 
